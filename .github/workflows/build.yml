@@ -23,9 +23,1233 @@ jobs:
         with:
           gradle-version: 8.10.2
 
-      - name: Build
+      - name: Generate Files and Build
         working-directory: cmdback
-        run: gradle build --no-daemon
+        run: |
+          rm -f deepseek_*
+
+          mkdir -p src/main/java/com/example/cmdback/client
+          mkdir -p src/main/resources/META-INF
+          mkdir -p src/main/resources/assets/cmdback/lang
+
+          cat > settings.gradle << 'EOF'
+          pluginManagement {
+              repositories {
+                  mavenCentral()
+                  gradlePluginPortal()
+                  maven { url = 'https://maven.neoforged.net/releases' }
+              }
+          }
+          rootProject.name = 'cmdback'
+          EOF
+
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.daemon=false
+          EOF
+
+          cat > build.gradle << 'EOF'
+          plugins {
+              id 'java-library'
+              id 'net.neoforged.moddev' version '2.0.78'
+          }
+
+          version = '1.0.0'
+          group = 'com.example.cmdback'
+          base { archivesName = 'cmdback' }
+
+          java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+          repositories {
+              mavenCentral()
+          }
+
+          neoForge {
+              version = '21.1.268'
+              runs {
+                  client { client() }
+                  server { server() }
+              }
+              mods {
+                  cmdback { sourceSet sourceSets.main }
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/CmdBack.java << 'EOF'
+          package com.example.cmdback;
+
+          import net.neoforged.fml.common.Mod;
+          import net.neoforged.neoforge.common.NeoForge;
+
+          @Mod(CmdBack.MODID)
+          public class CmdBack {
+              public static final String MODID = "cmdback";
+
+              public CmdBack() {
+                  NeoForge.EVENT_BUS.addListener(ModCommands::onRegisterCommands);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/ModCommands.java << 'EOF'
+          package com.example.cmdback;
+
+          import com.mojang.brigadier.arguments.BoolArgumentType;
+          import com.mojang.brigadier.arguments.IntegerArgumentType;
+          import com.mojang.brigadier.arguments.StringArgumentType;
+          import net.minecraft.commands.Commands;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.server.level.ServerPlayer;
+          import net.neoforged.neoforge.event.RegisterCommandsEvent;
+
+          public class ModCommands {
+              public static void onRegisterCommands(RegisterCommandsEvent event) {
+                  event.getDispatcher().register(
+                      Commands.literal("cmdback")
+                          .then(Commands.literal("set")
+                              .then(Commands.argument("slot", IntegerArgumentType.integer(1, 3))
+                                  .then(Commands.argument("command", StringArgumentType.greedyString())
+                                      .executes(ctx -> {
+                                          ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                          int slot = IntegerArgumentType.getInteger(ctx, "slot") - 1;
+                                          String cmd = StringArgumentType.getString(ctx, "command");
+                                          if (cmd.startsWith("/")) cmd = cmd.substring(1);
+                                          CommandSlotsData.get(player.serverLevel()).set(player.getUUID(), slot, cmd);
+                                          ctx.getSource().sendSuccess(() -> Component.literal("已存入槽位 " + (slot + 1)), false);
+                                          return 1;
+                                      }))))
+                          .then(Commands.literal("clear")
+                              .then(Commands.argument("slot", IntegerArgumentType.integer(1, 3))
+                                  .executes(ctx -> {
+                                      ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                      int slot = IntegerArgumentType.getInteger(ctx, "slot") - 1;
+                                      CommandSlotsData.get(player.serverLevel()).set(player.getUUID(), slot, "");
+                                      ctx.getSource().sendSuccess(() -> Component.literal("已清空槽位 " + (slot + 1)), false);
+                                      return 1;
+                                  })))
+                          .then(Commands.literal("breakblocks")
+                              .then(Commands.argument("value", BoolArgumentType.bool())
+                                  .executes(ctx -> {
+                                      ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                      boolean value = BoolArgumentType.getBool(ctx, "value");
+                                      CommandSlotsData.get(player.serverLevel()).setBreakBlocks(value);
+                                      ctx.getSource().sendSuccess(() -> Component.literal("冲击波破坏方块: " + (value ? "开启" : "关闭")), false);
+                                      return 1;
+                                  })))
+                          .then(Commands.literal("loop")
+                              .then(Commands.literal("toggle")
+                                  .executes(ctx -> {
+                                      ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                      CommandSlotsData data = CommandSlotsData.get(player.serverLevel());
+                                      data.setLoopEnabled(!data.isLoopEnabled());
+                                      ctx.getSource().sendSuccess(() -> Component.literal("循环触发: " + (data.isLoopEnabled() ? "开启" : "关闭")), false);
+                                      return 1;
+                                  }))
+                              .then(Commands.argument("value", BoolArgumentType.bool())
+                                  .executes(ctx -> {
+                                      ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                      boolean value = BoolArgumentType.getBool(ctx, "value");
+                                      CommandSlotsData.get(player.serverLevel()).setLoopEnabled(value);
+                                      ctx.getSource().sendSuccess(() -> Component.literal("循环触发: " + (value ? "开启" : "关闭")), false);
+                                      return 1;
+                                  })))
+                          .then(Commands.literal("awakencooldown")
+                              .then(Commands.argument("seconds", IntegerArgumentType.integer(10, 3600))
+                                  .executes(ctx -> {
+                                      ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                      int sec = IntegerArgumentType.getInteger(ctx, "seconds");
+                                      CommandSlotsData.get(player.serverLevel()).setAwakenCooldownSeconds(sec);
+                                      ctx.getSource().sendSuccess(() -> Component.literal("觉醒技冷却已设置为 " + sec + " 秒"), false);
+                                      return 1;
+                                  })))
+                  );
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/CommandSlotsData.java << 'EOF'
+          package com.example.cmdback;
+
+          import net.minecraft.core.HolderLookup;
+          import net.minecraft.nbt.CompoundTag;
+          import net.minecraft.server.level.ServerLevel;
+          import net.minecraft.world.level.saveddata.SavedData;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import java.util.UUID;
+
+          public class CommandSlotsData extends SavedData {
+              private final Map<UUID, String[]> slots = new HashMap<>();
+              private boolean breakBlocks = false;
+              private boolean loopEnabled = false;
+              private int awakenCooldownSeconds = 300;
+
+              public String get(UUID uuid, int slot) {
+                  if (slot < 0 || slot > 2) return "";
+                  String[] arr = slots.get(uuid);
+                  if (arr == null) return "";
+                  return arr[slot] == null ? "" : arr[slot];
+              }
+
+              public void set(UUID uuid, int slot, String command) {
+                  if (slot < 0 || slot > 2) return;
+                  String[] arr = slots.computeIfAbsent(uuid, k -> new String[]{"", "", ""});
+                  arr[slot] = command;
+                  setDirty();
+              }
+
+              public boolean isBreakBlocks() { return breakBlocks; }
+              public void setBreakBlocks(boolean breakBlocks) { this.breakBlocks = breakBlocks; setDirty(); }
+              public boolean isLoopEnabled() { return loopEnabled; }
+              public void setLoopEnabled(boolean loopEnabled) { this.loopEnabled = loopEnabled; setDirty(); }
+              public int getAwakenCooldownSeconds() { return awakenCooldownSeconds; }
+              public void setAwakenCooldownSeconds(int seconds) { this.awakenCooldownSeconds = Math.max(10, seconds); setDirty(); }
+
+              public static CommandSlotsData get(ServerLevel level) {
+                  return level.getDataStorage().computeIfAbsent(
+                      new SavedData.Factory<>(CommandSlotsData::new, CommandSlotsData::load, null),
+                      "cmdback_slots"
+                  );
+              }
+
+              public static CommandSlotsData load(CompoundTag tag, HolderLookup.Provider registries) {
+                  CommandSlotsData data = new CommandSlotsData();
+                  data.breakBlocks = tag.getBoolean("breakBlocks");
+                  data.loopEnabled = tag.getBoolean("loopEnabled");
+                  data.awakenCooldownSeconds = tag.contains("awakenCooldownSeconds")
+                      ? Math.max(10, tag.getInt("awakenCooldownSeconds")) : 300;
+                  CompoundTag players = tag.getCompound("players");
+                  for (String key : players.getAllKeys()) {
+                      CompoundTag p = players.getCompound(key);
+                      data.slots.put(UUID.fromString(key), new String[]{
+                          p.getString("0"), p.getString("1"), p.getString("2")
+                      });
+                  }
+                  return data;
+              }
+
+              @Override
+              public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+                  tag.putBoolean("breakBlocks", breakBlocks);
+                  tag.putBoolean("loopEnabled", loopEnabled);
+                  tag.putInt("awakenCooldownSeconds", awakenCooldownSeconds);
+                  CompoundTag players = new CompoundTag();
+                  slots.forEach((uuid, arr) -> {
+                      CompoundTag p = new CompoundTag();
+                      p.putString("0", arr[0]);
+                      p.putString("1", arr[1]);
+                      p.putString("2", arr[2]);
+                      players.put(uuid.toString(), p);
+                  });
+                  tag.put("players", players);
+                  return tag;
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/Trigger.java << 'EOF'
+          package com.example.cmdback;
+
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.level.ServerPlayer;
+
+          public class Trigger {
+              public static void trigger(ServerPlayer player, int slot) {
+                  CommandSlotsData data = CommandSlotsData.get(player.serverLevel());
+                  String command = data.get(player.getUUID(), slot);
+                  if (command.isEmpty()) return;
+                  MinecraftServer server = player.getServer();
+                  if (server == null) return;
+                  var source = player.createCommandSourceStack().withPermission(4).withSuppressedOutput();
+                  server.getCommands().performPrefixedCommand(source, command);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/PlayerKillProtection.java << 'EOF'
+          package com.example.cmdback;
+
+          import net.minecraft.server.level.ServerPlayer;
+          import net.minecraft.world.damagesource.DamageTypes;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.fml.common.EventBusSubscriber;
+          import net.neoforged.neoforge.event.entity.living.LivingAttackEvent;
+          import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+
+          @EventBusSubscriber(modid = "cmdback")
+          public class PlayerKillProtection {
+              @SubscribeEvent
+              public static void onLivingAttack(LivingAttackEvent event) {
+                  if (event.getEntity() instanceof ServerPlayer player && event.getSource().is(DamageTypes.GENERIC_KILL)) {
+                      event.setCanceled(true);
+                      player.setHealth(player.getMaxHealth());
+                      player.clearFire();
+                  }
+              }
+
+              @SubscribeEvent
+              public static void onLivingDeath(LivingDeathEvent event) {
+                  if (event.getEntity() instanceof ServerPlayer player && event.getSource().is(DamageTypes.GENERIC_KILL)) {
+                      event.setCanceled(true);
+                      player.setHealth(player.getMaxHealth());
+                      player.clearFire();
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/UltimateHandler.java << 'EOF'
+          package com.example.cmdback;
+
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.particles.DustParticleOptions;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.level.ServerLevel;
+          import net.minecraft.server.level.ServerPlayer;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.level.block.state.BlockState;
+          import net.minecraft.world.phys.AABB;
+          import net.minecraft.world.phys.Vec3;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.fml.common.EventBusSubscriber;
+          import net.neoforged.neoforge.event.tick.ServerTickEvent;
+          import net.neoforged.neoforge.server.ServerLifecycleHooks;
+          import org.joml.Vector3f;
+
+          import java.util.UUID;
+
+          @EventBusSubscriber(modid = "cmdback")
+          public class UltimateHandler {
+              private static final long DURATION_MS = 3000L;
+              private static UUID activePlayer = null;
+              private static long startTime = 0L;
+              private static boolean breakBlocks = false;
+              private static int tickCounter = 0;
+
+              public static void start(ServerPlayer player) {
+                  if (activePlayer != null && System.currentTimeMillis() - startTime < DURATION_MS) return;
+                  activePlayer = player.getUUID();
+                  startTime = System.currentTimeMillis();
+                  breakBlocks = CommandSlotsData.get(player.serverLevel()).isBreakBlocks();
+                  tickCounter = 0;
+              }
+
+              @SubscribeEvent
+              public static void onServerTick(ServerTickEvent.Post event) {
+                  if (activePlayer == null) return;
+                  MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+                  if (server == null) { activePlayer = null; return; }
+                  long elapsed = System.currentTimeMillis() - startTime;
+                  if (elapsed >= DURATION_MS) { activePlayer = null; return; }
+                  ServerPlayer player = server.getPlayerList().getPlayer(activePlayer);
+                  if (player == null) { activePlayer = null; return; }
+
+                  ServerLevel level = player.serverLevel();
+                  float progress = elapsed / (float) DURATION_MS;
+                  double radius = 0.5D + progress * 3.5D;
+
+                  Vec3 look = player.getLookAngle();
+                  Vec3 horizontal = new Vec3(look.x, 0.0D, look.z);
+                  if (horizontal.lengthSqr() < 1.0E-4D) horizontal = new Vec3(0.0D, 0.0D, 1.0D);
+                  else horizontal = horizontal.normalize();
+
+                  Vec3 center = player.position().add(horizontal.scale(1.2D)).add(0.0D, 1.9D, 0.0D);
+                  tickCounter++;
+
+                  if (tickCounter % 2 == 0) spawnCylinder(level, center, radius, 2.5D, progress);
+                  if (elapsed < 1000L && tickCounter % 2 == 0) spawnMachRings(level, center, radius, progress);
+                  if (tickCounter % 10 == 0) damageEntities(level, player, center, radius);
+                  if (breakBlocks && tickCounter % 4 == 0) breakBlocks(level, center, radius);
+              }
+
+              private static void damageEntities(ServerLevel level, ServerPlayer player, Vec3 center, double radius) {
+                  AABB box = new AABB(center.x - radius, center.y - 1.0D, center.z - radius, center.x + radius, center.y + 2.5D, center.z + radius);
+                  for (LivingEntity entity : level.getEntitiesOfClass(LivingEntity.class, box)) {
+                      if (entity == player) continue;
+                      entity.hurt(player.damageSources().playerAttack(player), 6.0F);
+                      Vec3 push = entity.position().subtract(center);
+                      if (push.lengthSqr() > 1.0E-4D) {
+                          push = push.normalize().scale(0.6D);
+                          entity.push(push.x, 0.25D, push.z);
+                      }
+                  }
+              }
+
+              private static void breakBlocks(ServerLevel level, Vec3 center, double radius) {
+                  for (int i = 0; i < 40; i++) {
+                      double angle = level.random.nextDouble() * Math.PI * 2.0D;
+                      double r = level.random.nextDouble() * radius;
+                      double y = level.random.nextDouble() * 2.5D;
+                      BlockPos pos = BlockPos.containing(center.x + Math.cos(angle) * r, center.y - 1.0D + y, center.z + Math.sin(angle) * r);
+                      BlockState state = level.getBlockState(pos);
+                      if (state.isAir() || state.liquid()) continue;
+                      float hardness = state.getDestroySpeed(level, pos);
+                      if (hardness < 0.0F || hardness > 50.0F) continue;
+                      level.destroyBlock(pos, false);
+                  }
+              }
+
+              private static void spawnCylinder(ServerLevel level, Vec3 center, double radius, double height, float progress) {
+                  int segments = 24;
+                  int layers = 4;
+                  for (int layer = 0; layer < layers; layer++) {
+                      double y = center.y - 1.0D + (height / (layers - 1)) * layer;
+                      for (int i = 0; i < segments; i++) {
+                          double angle = (Math.PI * 2.0D / segments) * i + progress * 4.0D;
+                          double x = center.x + Math.cos(angle) * radius;
+                          double z = center.z + Math.sin(angle) * radius;
+                          level.sendParticles(rainbowParticle(i + layer * 3 + (int)(progress * 20.0F)), x, y, z, 1, 0.0D, 0.0D, 0.0D, 0.0D);
+                      }
+                  }
+              }
+
+              private static void spawnMachRings(ServerLevel level, Vec3 center, double radius, float progress) {
+                  int segments = 32;
+                  double ringRadius = radius * 1.25D;
+                  for (int ring = 0; ring < 3; ring++) {
+                      double y = center.y - 0.6D + ring * 0.7D;
+                      for (int i = 0; i < segments; i++) {
+                          double angle = (Math.PI * 2.0D / segments) * i;
+                          double x = center.x + Math.cos(angle) * ringRadius;
+                          double z = center.z + Math.sin(angle) * ringRadius;
+                          level.sendParticles(rainbowParticle(i + ring * 5 + (int)(progress * 30.0F)), x, y, z, 1, 0.0D, 0.0D, 0.0D, 0.0D);
+                      }
+                  }
+              }
+
+              private static DustParticleOptions rainbowParticle(int index) {
+                  float[][] colors = {
+                      {1.0F, 0.0F, 0.0F}, {1.0F, 0.5F, 0.0F}, {1.0F, 1.0F, 0.0F},
+                      {0.0F, 1.0F, 0.0F}, {0.0F, 1.0F, 1.0F}, {0.0F, 0.0F, 1.0F}, {0.6F, 0.0F, 1.0F}
+                  };
+                  float[] c = colors[Math.floorMod(index, colors.length)];
+                  return new DustParticleOptions(new Vector3f(c[0], c[1], c[2]), 1.2F);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/AwakenHandler.java << 'EOF'
+          package com.example.cmdback;
+
+          import net.minecraft.core.particles.DustParticleOptions;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.level.ServerPlayer;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.fml.common.EventBusSubscriber;
+          import net.neoforged.neoforge.event.entity.living.LivingAttackEvent;
+          import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+          import net.neoforged.neoforge.event.tick.ServerTickEvent;
+          import net.neoforged.neoforge.server.ServerLifecycleHooks;
+          import org.joml.Vector3f;
+
+          import java.util.HashMap;
+          import java.util.Iterator;
+          import java.util.Map;
+          import java.util.UUID;
+
+          @EventBusSubscriber(modid = "cmdback")
+          public class AwakenHandler {
+              private static final long DURATION_MS = 30000L;
+              private static final long DEFAULT_COOLDOWN_MS = 300000L;
+              private static final long MIN_COOLDOWN_MS = 10000L;
+              private static final Map<UUID, Long> endTimes = new HashMap<>();
+              private static final Map<UUID, Long> cooldownUntil = new HashMap<>();
+              private static final Map<UUID, boolean[]> originalAbilities = new HashMap<>();
+              private static int loopTick = 0;
+
+              public static boolean isActive(ServerPlayer player) {
+                  Long end = endTimes.get(player.getUUID());
+                  return end != null && System.currentTimeMillis() < end;
+              }
+
+              public static long getEndTime(ServerPlayer player) {
+                  Long end = endTimes.get(player.getUUID());
+                  return end != null ? end : 0L;
+              }
+
+              public static long getCooldownRemaining(ServerPlayer player) {
+                  Long until = cooldownUntil.get(player.getUUID());
+                  if (until == null) return 0L;
+                  return Math.max(0L, until - System.currentTimeMillis());
+              }
+
+              private static long getCooldownMs(ServerPlayer player) {
+                  CommandSlotsData data = CommandSlotsData.get(player.serverLevel());
+                  return Math.max(MIN_COOLDOWN_MS, data.getAwakenCooldownSeconds() * 1000L);
+              }
+
+              public static void start(ServerPlayer player) {
+                  UUID uuid = player.getUUID();
+                  if (isActive(player)) return;
+                  long remaining = getCooldownRemaining(player);
+                  if (remaining > 0L) {
+                      long sec = remaining / 1000L + 1L;
+                      player.displayClientMessage(Component.literal("觉醒技冷却中，剩余 " + sec + " 秒"), true);
+                      return;
+                  }
+                  boolean[] original = new boolean[]{player.getAbilities().mayfly, player.getAbilities().flying};
+                  originalAbilities.put(uuid, original);
+                  endTimes.put(uuid, System.currentTimeMillis() + DURATION_MS);
+                  player.getAbilities().mayfly = true;
+                  player.getAbilities().flying = true;
+                  player.onUpdateAbilities();
+                  player.displayClientMessage(Component.literal("觉醒技发动：30秒创造飞行与无敌"), true);
+              }
+
+              @SubscribeEvent
+              public static void onServerTick(ServerTickEvent.Post event) {
+                  MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+                  if (server == null) return;
+                  loopTick++;
+                  for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                      CommandSlotsData data = CommandSlotsData.get(player.serverLevel());
+                      if (!data.isLoopEnabled()) continue;
+                      if (isActive(player)) Trigger.trigger(player, 2);
+                      else if (loopTick % 40 == 0) Trigger.trigger(player, 2);
+                  }
+                  if (endTimes.isEmpty()) return;
+                  long now = System.currentTimeMillis();
+                  Iterator<Map.Entry<UUID, Long>> iterator = endTimes.entrySet().iterator();
+                  while (iterator.hasNext()) {
+                      Map.Entry<UUID, Long> entry = iterator.next();
+                      UUID uuid = entry.getKey();
+                      long end = entry.getValue();
+                      ServerPlayer player = server.getPlayerList().getPlayer(uuid);
+                      if (now >= end) {
+                          if (player != null) {
+                              boolean[] original = originalAbilities.remove(uuid);
+                              if (original != null) {
+                                  player.getAbilities().mayfly = original[0];
+                                  player.getAbilities().flying = original[1];
+                                  player.onUpdateAbilities();
+                              }
+                              cooldownUntil.put(uuid, now + getCooldownMs(player));
+                              player.displayClientMessage(Component.literal("觉醒技结束"), true);
+                          } else {
+                              cooldownUntil.put(uuid, now + DEFAULT_COOLDOWN_MS);
+                          }
+                          iterator.remove();
+                          continue;
+                      }
+                      if (player != null) spawnEyeParticles(player);
+                  }
+              }
+
+              private static void spawnEyeParticles(ServerPlayer player) {
+                  float rad = (float) Math.toRadians(player.getYHeadRot());
+                  double leftX = Math.cos(rad);
+                  double leftZ = Math.sin(rad);
+                  double frontX = -Math.sin(rad);
+                  double frontZ = Math.cos(rad);
+                  double eyeX = player.getX() + leftX * 0.12D + frontX * 0.25D;
+                  double eyeY = player.getY() + player.getEyeHeight();
+                  double eyeZ = player.getZ() + leftZ * 0.12D + frontZ * 0.25D;
+                  DustParticleOptions particle = new DustParticleOptions(new Vector3f(1.0F, 1.0F, 1.0F), 0.9F);
+                  player.level().sendParticles(particle, eyeX, eyeY, eyeZ, 3, 0.02D, 0.02D, 0.02D, 0.0D);
+              }
+
+              @SubscribeEvent
+              public static void onLivingAttack(LivingAttackEvent event) {
+                  if (event.getEntity() instanceof ServerPlayer player && isActive(player)) event.setCanceled(true);
+              }
+
+              @SubscribeEvent
+              public static void onLivingDeath(LivingDeathEvent event) {
+                  if (event.getEntity() instanceof ServerPlayer player && isActive(player)) {
+                      event.setCanceled(true);
+                      player.setHealth(player.getMaxHealth());
+                      player.clearFire();
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/KeyBindings.java << 'EOF'
+          package com.example.cmdback.client;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.minecraft.client.KeyMapping;
+          import net.neoforged.api.distmarker.Dist;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.fml.common.EventBusSubscriber;
+          import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+          import org.lwjgl.glfw.GLFW;
+
+          public class KeyBindings {
+              public static final KeyMapping WHEEL = new KeyMapping("key.cmdback.wheel", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_R, "key.categories.cmdback");
+              public static final KeyMapping EDIT = new KeyMapping("key.cmdback.edit", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "key.categories.cmdback");
+              public static final KeyMapping ULTIMATE = new KeyMapping("key.cmdback.ultimate", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_V, "key.categories.cmdback");
+              public static final KeyMapping LOOP_TOGGLE = new KeyMapping("key.cmdback.loop", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, "key.categories.cmdback");
+              public static final KeyMapping AWAKEN = new KeyMapping("key.cmdback.awaken", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, "key.categories.cmdback");
+
+              @EventBusSubscriber(modid = "cmdback", bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+              public static class Register {
+                  @SubscribeEvent
+                  public static void onRegister(RegisterKeyMappingsEvent event) {
+                      event.register(WHEEL);
+                      event.register(EDIT);
+                      event.register(ULTIMATE);
+                      event.register(LOOP_TOGGLE);
+                      event.register(AWAKEN);
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/WheelState.java << 'EOF'
+          package com.example.cmdback.client;
+
+          public class WheelState {
+              public static boolean open = false;
+              public static int selected = -1;
+              public static final String[] commands = new String[]{"", "", ""};
+              public static volatile boolean loopEnabled = false;
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/WheelOverlay.java << 'EOF'
+          package com.example.cmdback.client;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.network.chat.Component;
+
+          public class WheelOverlay {
+              private static final double RADIUS = 70.0D;
+
+              public static double slotX(int i, int width) {
+                  double angle = Math.toRadians(-90.0D + i * 120.0D);
+                  return width / 2.0D + Math.cos(angle) * RADIUS;
+              }
+
+              public static double slotY(int i, int height) {
+                  double angle = Math.toRadians(-90.0D + i * 120.0D);
+                  return height / 2.0D + Math.sin(angle) * RADIUS;
+              }
+
+              public static void render(GuiGraphics g) {
+                  Minecraft mc = Minecraft.getInstance();
+                  if (!WheelState.open || mc.screen != null) return;
+                  int w = mc.getWindow().getGuiScaledWidth();
+                  int h = mc.getWindow().getGuiScaledHeight();
+                  int cx = w / 2;
+                  int cy = h / 2;
+
+                  g.fill(cx - 110, cy - 110, cx + 110, cy + 110, 0x66000000);
+                  outline(g, cx - 110, cy - 110, cx + 110, cy + 110, 0x99FFFFFF);
+                  g.drawCenteredString(mc.font, Component.literal("命令轮盘"), cx, cy - 100, 0xFFFFFF);
+                  g.drawCenteredString(mc.font, Component.literal("移动鼠标选择"), cx, cy + 96, 0xCCCCCC);
+
+                  for (int i = 0; i < 3; i++) {
+                      int x = (int) Math.round(slotX(i, w));
+                      int y = (int) Math.round(slotY(i, h));
+                      boolean selected = WheelState.selected == i;
+                      g.fill(x - 22, y - 22, x + 22, y + 22, selected ? 0xCC55FF55 : 0xCC444444);
+                      outline(g, x - 22, y - 22, x + 22, y + 22, selected ? 0xFFFFFFFF : 0x99999999);
+                      g.drawCenteredString(mc.font, Component.literal(String.valueOf(i + 1)), x, y - 8, 0xFFFFFF);
+                      String command = WheelState.commands[i];
+                      if (command.length() > 14) command = command.substring(0, 14) + "…";
+                      g.drawCenteredString(mc.font, Component.literal(command), x, y + 26, 0xDDDDDD);
+                  }
+              }
+
+              private static void outline(GuiGraphics g, int x1, int y1, int x2, int y2, int color) {
+                  g.fill(x1, y1, x2, y1 + 1, color);
+                  g.fill(x1, y2 - 1, x2, y2, color);
+                  g.fill(x1, y1, x1 + 1, y2, color);
+                  g.fill(x2 - 1, y1, x2, y2, color);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/ClientSetup.java << 'EOF'
+          package com.example.cmdback.client;
+
+          import net.minecraft.resources.ResourceLocation;
+          import net.neoforged.api.distmarker.Dist;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.fml.common.EventBusSubscriber;
+          import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+
+          @EventBusSubscriber(modid = "cmdback", bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+          public class ClientSetup {
+              @SubscribeEvent
+              public static void onRegisterGuiLayers(RegisterGuiLayersEvent event) {
+                  event.registerAboveAll(
+                      ResourceLocation.fromNamespaceAndPath("cmdback", "wheel"),
+                      (guiGraphics, deltaTracker) -> WheelOverlay.render(guiGraphics)
+                  );
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/CommandEditScreen.java << 'EOF'
+          package com.example.cmdback.client;
+
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.components.EditBox;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+
+          public class CommandEditScreen extends Screen {
+              private final EditBox[] boxes = new EditBox[3];
+
+              public CommandEditScreen() {
+                  super(Component.literal("命令方块绑定"));
+              }
+
+              @Override
+              protected void init() {
+                  int cx = this.width / 2;
+                  int top = this.height / 2 - 70;
+                  for (int i = 0; i < 3; i++) {
+                      EditBox box = new EditBox(this.font, cx - 120, top + i * 44, 240, 20, Component.literal("指令 " + (i + 1)));
+                      box.setMaxLength(256);
+                      box.setValue(WheelState.commands[i]);
+                      this.boxes[i] = box;
+                      this.addRenderableWidget(box);
+                  }
+                  this.addRenderableWidget(
+                      Button.builder(Component.literal("保存并关闭"), b -> this.save())
+                          .bounds(cx - 60, top + 150, 120, 20).build()
+                  );
+              }
+
+              @Override
+              public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+                  this.renderBackground(g, mouseX, mouseY, partialTick);
+                  super.render(g, mouseX, mouseY, partialTick);
+                  g.drawCenteredString(this.font, this.title, this.width / 2, 30, 0xFFFFFF);
+                  for (int i = 0; i < 3; i++) {
+                      g.drawString(this.font, Component.literal("槽位 " + (i + 1)), this.boxes[i].getX(), this.boxes[i].getY() - 12, 0xFFFFFF, false);
+                  }
+                  g.drawString(this.font, Component.literal("输入指令。不要带斜杠。"), this.width / 2 - 120, this.boxes[2].getY() + 32, 0xCCCCCC, false);
+              }
+
+              private void save() {
+                  if (this.minecraft == null || this.minecraft.player == null) return;
+                  for (int i = 0; i < 3; i++) {
+                      String value = this.boxes[i].getValue().trim();
+                      if (value.startsWith("/")) value = value.substring(1);
+                      WheelState.commands[i] = value;
+                      if (value.isEmpty()) this.minecraft.player.connection.sendCommand("cmdback clear " + (i + 1));
+                      else this.minecraft.player.connection.sendCommand("cmdback set " + (i + 1) + " " + value);
+                  }
+                  this.minecraft.setScreen(null);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/AwakenClientState.java << 'EOF'
+          package com.example.cmdback.client;
+
+          public class AwakenClientState {
+              public static volatile long endTime = 0L;
+              public static boolean isActive() {
+                  return System.currentTimeMillis() < endTime;
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/UltimateState.java << 'EOF'
+          package com.example.cmdback.client;
+
+          public class UltimateState {
+              public static long startTime = -1L;
+              public static final long DURATION_MS = 3000L;
+              public static boolean isActive() {
+                  return startTime > 0L && System.currentTimeMillis() - startTime < DURATION_MS;
+              }
+              public static float progress() {
+                  if (startTime <= 0L) return 0.0F;
+                  long elapsed = System.currentTimeMillis() - startTime;
+                  return Math.min(1.0F, elapsed / (float) DURATION_MS);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/cmdback/client/ClientEvents.java << 'EOF'
+          package com.example.cmdback.client;
+
+          import com.example.cmdback.AwakenHandler;
+          import com.example.cmdback.CommandSlotsData;
+          import com.example.cmdback.Trigger;
+          import com.example.cmdback.UltimateHandler;
+          import com.mojang.blaze3d.vertex.PoseStack;
+          import com.mojang.math.Axis;
+          import net.minecraft.client.Camera;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.renderer.LightTexture;
+          import net.minecraft.client.renderer.texture.OverlayTexture;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.server.level.ServerPlayer;
+          import net.minecraft.util.Mth;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.level.block.Blocks;
+          import net.minecraft.world.level.block.state.BlockState;
+          import net.minecraft.world.phys.Vec3;
+          import net.neoforged.api.distmarker.Dist;
+          import net.neoforged.bus.api.SubscribeEvent;
+          import net.neoforged.fml.common.EventBusSubscriber;
+          import net.neoforged.neoforge.client.event.ClientTickEvent;
+          import net.neoforged.neoforge.client.event.RenderHandEvent;
+          import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+          import net.neoforged.neoforge.client.event.RenderPlayerEvent;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import java.util.UUID;
+
+          @EventBusSubscriber(modid = "cmdback", value = Dist.CLIENT)
+          public class ClientEvents {
+              private static final long[] triggerStart = new long[]{-1L, -1L, -1L};
+              private static final boolean[] pendingTrigger = new boolean[]{false, false, false};
+              private static final long TRIGGER_MS = 700L;
+              private static final float TAU = (float) (Math.PI * 2.0D);
+              private static final float IDLE_RADIUS = 0.62F;
+              private static final float IDLE_CENTER_Z = -0.95F;
+              private static final float IDLE_CENTER_Y = 1.90F;
+              private static final float IDLE_SPIN = 0.18F;
+              private static final float FRONT_X = -0.72F;
+              private static final float FRONT_Y = 2.00F;
+              private static final float FRONT_Z = 0.85F;
+              private static final float BASE_SCALE = 0.38F;
+              private static final float MAX_SCALE = 1.65F;
+              private static final float AWAKEN_HAND_X = -0.35F;
+              private static final float AWAKEN_HAND_Y = 1.85F;
+              private static final float AWAKEN_HAND_Z = 0.10F;
+              private static final float AWAKEN_RADIUS = 0.18F;
+              private static final float AWAKEN_SCALE = BASE_SCALE * 0.55F;
+              private static final float AWAKEN_TOP_Y = 2.80F;
+              private static final float AWAKEN_TOP_SCALE = 1.20F;
+              private static final float AWAKEN_LOOP_SCALE = AWAKEN_SCALE * 3.6F;
+              private static final Map<UUID, float[]> savedArm = new HashMap<>();
+
+              @SubscribeEvent
+              public static void onClientTick(ClientTickEvent.Post event) {
+                  Minecraft mc = Minecraft.getInstance();
+                  if (mc.player == null) return;
+
+                  if (mc.getSingleplayerServer() != null && mc.player.tickCount % 20 == 0) {
+                      var server = mc.getSingleplayerServer();
+                      UUID uuid = mc.player.getUUID();
+                      server.execute(() -> {
+                          ServerPlayer sp = server.getPlayerList().getPlayer(uuid);
+                          if (sp != null) {
+                              CommandSlotsData data = CommandSlotsData.get(sp.serverLevel());
+                              String[] cmds = new String[3];
+                              for (int i = 0; i < 3; i++) cmds[i] = data.get(uuid, i);
+                              boolean loop = data.isLoopEnabled();
+                              long awakenEnd = AwakenHandler.isActive(sp) ? AwakenHandler.getEndTime(sp) : 0L;
+                              mc.execute(() -> {
+                                  for (int i = 0; i < 3; i++) WheelState.commands[i] = cmds[i];
+                                  WheelState.loopEnabled = loop;
+                                  AwakenClientState.endTime = awakenEnd;
+                              });
+                          }
+                      });
+                  }
+
+                  long now = System.currentTimeMillis();
+                  for (int i = 0; i < 3; i++) {
+                      if (pendingTrigger[i] && triggerStart[i] > 0L && now - triggerStart[i] >= TRIGGER_MS / 2L) {
+                          pendingTrigger[i] = false;
+                          executeTrigger(mc, i);
+                      }
+                  }
+
+                  if (mc.screen != null) return;
+
+                  while (KeyBindings.LOOP_TOGGLE.consumeClick()) {
+                      if (mc.player != null) mc.player.connection.sendCommand("cmdback loop toggle");
+                  }
+
+                  while (KeyBindings.AWAKEN.consumeClick()) {
+                      if (!AwakenClientState.isActive() && mc.getSingleplayerServer() != null) {
+                          AwakenClientState.endTime = System.currentTimeMillis() + 30000L;
+                          var server = mc.getSingleplayerServer();
+                          UUID uuid = mc.player.getUUID();
+                          server.execute(() -> {
+                              ServerPlayer sp = server.getPlayerList().getPlayer(uuid);
+                              if (sp != null) AwakenHandler.start(sp);
+                          });
+                      }
+                  }
+
+                  if (WheelState.open) {
+                      if (!KeyBindings.WHEEL.isDown()) {
+                          int selected = WheelState.selected;
+                          WheelState.open = false;
+                          WheelState.selected = -1;
+                          mc.mouseHandler.grabMouse();
+                          if (selected >= 0) request(mc, selected);
+                      } else {
+                          updateSelection(mc);
+                      }
+                      return;
+                  }
+
+                  while (KeyBindings.EDIT.consumeClick()) {
+                      mc.setScreen(new CommandEditScreen());
+                      return;
+                  }
+
+                  if (KeyBindings.WHEEL.isDown()) {
+                      WheelState.open = true;
+                      WheelState.selected = -1;
+                      mc.mouseHandler.releaseMouse();
+                      updateSelection(mc);
+                  }
+
+                  while (KeyBindings.ULTIMATE.consumeClick()) {
+                      if (!UltimateState.isActive() && mc.getSingleplayerServer() != null) {
+                          UltimateState.startTime = System.currentTimeMillis();
+                          var server = mc.getSingleplayerServer();
+                          UUID uuid = mc.player.getUUID();
+                          server.execute(() -> {
+                              ServerPlayer sp = server.getPlayerList().getPlayer(uuid);
+                              if (sp != null) UltimateHandler.start(sp);
+                          });
+                      }
+                  }
+              }
+
+              private static void updateSelection(Minecraft mc) {
+                  int width = mc.getWindow().getGuiScaledWidth();
+                  int height = mc.getWindow().getGuiScaledHeight();
+                  double screenWidth = mc.getWindow().getScreenWidth();
+                  double screenHeight = mc.getWindow().getScreenHeight();
+                  double mouseX = mc.mouseHandler.xpos() * width / screenWidth;
+                  double mouseY = mc.mouseHandler.ypos() * height / screenHeight;
+                  int best = -1;
+                  double bestDistance = 34.0D * 34.0D;
+                  for (int i = 0; i < 3; i++) {
+                      double x = WheelOverlay.slotX(i, width);
+                      double y = WheelOverlay.slotY(i, height);
+                      double dx = mouseX - x;
+                      double dy = mouseY - y;
+                      double distance = dx * dx + dy * dy;
+                      if (distance < bestDistance) {
+                          bestDistance = distance;
+                          best = i;
+                      }
+                  }
+                  WheelState.selected = best;
+              }
+
+              private static void request(Minecraft mc, int slot) {
+                  long now = System.currentTimeMillis();
+                  if (triggerStart[slot] > 0L && now - triggerStart[slot] < TRIGGER_MS) return;
+                  triggerStart[slot] = now;
+                  pendingTrigger[slot] = true;
+              }
+
+              private static void executeTrigger(Minecraft mc, int slot) {
+                  var server = mc.getSingleplayerServer();
+                  if (server == null || mc.player == null) return;
+                  UUID uuid = mc.player.getUUID();
+                  server.execute(() -> {
+                      ServerPlayer sp = server.getPlayerList().getPlayer(uuid);
+                      if (sp != null) Trigger.trigger(sp, slot);
+                  });
+              }
+
+              @SubscribeEvent
+              public static void onRenderPlayerPre(RenderPlayerEvent.Pre event) {
+                  if (!UltimateState.isActive()) return;
+                  var entity = event.getEntity();
+                  var model = event.getRenderer().getModel();
+                  UUID uuid = entity.getUUID();
+                  savedArm.put(uuid, new float[]{model.rightArm.xRot, model.rightArm.yRot, model.rightArm.zRot});
+                  model.rightArm.xRot = -1.5F;
+                  model.rightArm.yRot = 0.0F;
+                  model.rightArm.zRot = -0.1F;
+              }
+
+              @SubscribeEvent
+              public static void onRenderPlayerPost(RenderPlayerEvent.Post event) {
+                  UUID uuid = event.getEntity().getUUID();
+                  float[] saved = savedArm.remove(uuid);
+                  if (saved == null) return;
+                  var model = event.getRenderer().getModel();
+                  model.rightArm.xRot = saved[0];
+                  model.rightArm.yRot = saved[1];
+                  model.rightArm.zRot = saved[2];
+              }
+
+              @SubscribeEvent
+              public static void onRenderHand(RenderHandEvent event) {
+                  if (!UltimateState.isActive()) return;
+                  PoseStack pose = event.getPoseStack();
+                  pose.translate(0.0D, -0.15D, -0.35D);
+                  pose.mulPose(Axis.XP.rotationDegrees(-50.0F));
+              }
+
+              @SubscribeEvent
+              public static void onRenderLevelStage(RenderLevelStageEvent event) {
+                  if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) return;
+                  Minecraft mc = Minecraft.getInstance();
+                  if (mc.player == null || mc.level == null || !AwakenClientState.isActive()) return;
+
+                  Player player = mc.player;
+                  float rad = (float) Math.toRadians(player.getYHeadRot());
+                  double leftX = Math.cos(rad);
+                  double leftZ = Math.sin(rad);
+                  double frontX = -Math.sin(rad);
+                  double frontZ = Math.cos(rad);
+                  double eyeX = player.getX() + leftX * 0.12D + frontX * 0.25D;
+                  double eyeY = player.getY() + player.getEyeHeight();
+                  double eyeZ = player.getZ() + leftZ * 0.12D + frontZ * 0.25D;
+
+                  Camera camera = event.getCamera();
+                  Vec3 camPos = camera.getPosition();
+                  PoseStack pose = event.getPoseStack();
+                  var buffer = mc.renderBuffers().bufferSource();
+
+                  pose.pushPose();
+                  pose.translate(eyeX - camPos.x, eyeY - camPos.y, eyeZ - camPos.z);
+                  pose.scale(0.08F, 0.08F, 0.08F);
+                  pose.translate(-0.5F, -0.5F, -0.5F);
+                  mc.getBlockRenderer().renderSingleBlock(Blocks.WHITE_CONCRETE.defaultBlockState(), pose, buffer, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                  pose.popPose();
+
+                  pose.pushPose();
+                  pose.translate(eyeX - camPos.x, eyeY - camPos.y, eyeZ - camPos.z);
+                  pose.scale(0.14F, 0.14F, 0.14F);
+                  pose.translate(-0.5F, -0.5F, -0.5F);
+                  mc.getBlockRenderer().renderSingleBlock(Blocks.WHITE_STAINED_GLASS.defaultBlockState(), pose, buffer, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                  pose.popPose();
+
+                  buffer.endBatch();
+              }
+
+              @SubscribeEvent
+              public static void onRenderPlayer(RenderPlayerEvent.Post event) {
+                  var player = event.getEntity();
+                  PoseStack pose = event.getPoseStack();
+                  var buffer = Minecraft.getInstance().renderBuffers().bufferSource();
+                  int light = LightTexture.FULL_BRIGHT;
+                  long now = System.currentTimeMillis();
+
+                  BlockState[] states = new BlockState[]{
+                      Blocks.COMMAND_BLOCK.defaultBlockState(),
+                      Blocks.CHAIN_COMMAND_BLOCK.defaultBlockState(),
+                      Blocks.REPEATING_COMMAND_BLOCK.defaultBlockState()
+                  };
+
+                  float idleTime = (now % 600000L) / 1000.0F * IDLE_SPIN;
+                  float selfYaw = (now % 360000L) * 0.01F;
+                  boolean ultimate = UltimateState.isActive();
+                  boolean awaken = AwakenClientState.isActive();
+                  float ultimateProgress = UltimateState.progress();
+                  long ultimateElapsed = ultimate ? now - UltimateState.startTime : 0L;
+
+                  pose.pushPose();
+                  pose.mulPose(Axis.YP.rotationDegrees(-player.getYRot()));
+                  renderFloatingText(player, pose, now);
+                  pose.popPose();
+
+                  pose.pushPose();
+
+                  for (int i = 0; i < 3; i++) {
+                      float angle = idleTime + i * TAU / 3.0F;
+                      float idleX = Mth.cos(angle) * IDLE_RADIUS;
+                      float idleZ = IDLE_CENTER_Z + Mth.sin(angle) * IDLE_RADIUS;
+                      float idleY = IDLE_CENTER_Y + Mth.sin(idleTime * 2.0F + i) * 0.06F;
+                      float x = idleX;
+                      float y = idleY;
+                      float z = idleZ;
+                      float scale = BASE_SCALE;
+                      float extraYaw = 0.0F;
+
+                      if (ultimate) {
+                          float move;
+                          if (ultimateProgress < 0.2F) move = ultimateProgress / 0.2F;
+                          else if (ultimateProgress < 0.8F) move = 1.0F;
+                          else move = 1.0F - (ultimateProgress - 0.8F) / 0.2F;
+                          move = Mth.clamp(move, 0.0F, 1.0F);
+
+                          float spin = (ultimateElapsed / 1000.0F) * 2.8F + i * TAU / 3.0F;
+                          float smallRadius = 0.36F;
+                          float targetX = Mth.cos(spin) * smallRadius;
+                          float targetZ = 1.25F + Mth.sin(spin) * smallRadius;
+                          float targetY = 1.95F + Mth.sin(spin * 2.0F + i) * 0.05F;
+
+                          x = Mth.lerp(move, idleX, targetX);
+                          y = Mth.lerp(move, idleY, targetY);
+                          z = Mth.lerp(move, idleZ, targetZ);
+                          scale = Mth.lerp(move, BASE_SCALE, 0.50F);
+                          extraYaw = (ultimateElapsed / 1000.0F) * 180.0F + i * 30.0F;
+                      } else if (awaken && WheelState.loopEnabled) {
+                          if (i == 2) {
+                              x = AWAKEN_HAND_X;
+                              y = AWAKEN_HAND_Y;
+                              z = AWAKEN_HAND_Z;
+                              scale = AWAKEN_LOOP_SCALE;
+                              extraYaw = (now / 1000.0F) * 360.0F;
+                          } else {
+                              float cycle = (now % 1000L) / 1000.0F;
+                              float spin = (now / 1000.0F) * 2.4F + i * TAU / 3.0F;
+                              float startX = AWAKEN_HAND_X + Mth.cos(spin) * AWAKEN_RADIUS;
+                              float startZ = AWAKEN_HAND_Z + Mth.sin(spin) * AWAKEN_RADIUS;
+                              float startY = AWAKEN_HAND_Y + Mth.sin(spin * 2.0F + i) * 0.04F;
+                              x = Mth.lerp(cycle, startX, AWAKEN_HAND_X);
+                              y = Mth.lerp(cycle, startY, AWAKEN_HAND_Y);
+                              z = Mth.lerp(cycle, startZ, AWAKEN_HAND_Z);
+                              scale = Mth.lerp(cycle, AWAKEN_SCALE, 0.0F);
+                              extraYaw = (now / 1000.0F) * 180.0F;
+                          }
+                      } else if (awaken) {
+                          float spin = (now / 1000.0F) * 2.4F + i * TAU / 3.0F;
+                          float handX = AWAKEN_HAND_X + Mth.cos(spin) * AWAKEN_RADIUS;
+                          float handZ = AWAKEN_HAND_Z + Mth.sin(spin) * AWAKEN_RADIUS;
+                          float handY = AWAKEN_HAND_Y + Mth.sin(spin * 2.0F + i) * 0.04F;
+                          float handScale = AWAKEN_SCALE;
+                          float handYaw = (now / 1000.0F) * 90.0F;
+
+                          long start = triggerStart[i];
+                          if (start > 0L) {
+                              long elapsed = now - start;
+                              if (elapsed >= 0L && elapsed <= TRIGGER_MS) {
+                                  float p = elapsed / (float) TRIGGER_MS;
+                                  float bell = Mth.sin(p * (float) Math.PI);
+                                  x = Mth.lerp(bell, handX, 0.0F);
+                                  y = Mth.lerp(bell, handY, AWAKEN_TOP_Y);
+                                  z = Mth.lerp(bell, handZ, 0.0F);
+                                  scale = Mth.lerp(bell, handScale, AWAKEN_TOP_SCALE);
+                                  extraYaw = p * 360.0F;
+                              } else {
+                                  triggerStart[i] = -1L;
+                                  x = handX; y = handY; z = handZ; scale = handScale; extraYaw = handYaw;
+                              }
+                          } else {
+                              x = handX; y = handY; z = handZ; scale = handScale; extraYaw = handYaw;
+                          }
+                      } else if (i == 2 && WheelState.loopEnabled) {
+                          x = -0.90F; y = 2.40F; z = 0.20F;
+                          scale = BASE_SCALE * 1.5F;
+                          extraYaw = (now / 1000.0F) * 120.0F;
+                      } else {
+                          long start = triggerStart[i];
+                          if (start > 0L) {
+                              long elapsed = now - start;
+                              if (elapsed >= 0L && elapsed <= TRIGGER_MS) {
+                                  float p = elapsed / (float) TRIGGER_MS;
+                                  float bell = Mth.sin(p * (float) Math.PI);
+                                  x = Mth.lerp(bell, idleX, FRONT_X);
+                                  y = Mth.lerp(bell, idleY, FRONT_Y);
+                                  z = Mth.lerp(bell, idleZ, FRONT_Z);
+                                  scale = Mth.lerp(bell, BASE_SCALE, MAX_SCALE);
+                                  extraYaw = p * 360.0F;
+                              } else {
+                                  triggerStart[i] = -1L;
+                              }
+                          }
+                      }
+
+                      pose.pushPose();
+                      pose.translate(x, y, z);
+                      pose.mulPose(Axis.YP.rotationDegrees(selfYaw + extraYaw));
+                      pose.scale(scale, scale, scale);
+                      Minecraft.getInstance().getBlockRenderer().renderSingleBlock(states[i], pose, buffer, light, OverlayTexture.NO_OVERLAY);
+                      pose.popPose();
+                  }
+
+                  buffer.endBatch();
+                  pose.popPose();
+              }
+
+              private static void renderFloatingText(Player player, PoseStack pose, long now) {
+                  Minecraft mc = Minecraft.getInstance();
+                  float t = (now % 100000L) / 1000.0F;
+                  for (int i = 0; i < 3; i++) {
+                      String text = WheelState.commands[i];
+                      if (text == null || text.isEmpty()) text = "空指令";
+                      int extra = Math.abs((player.getUUID().hashCode() + i * 31) % 2);
+                      for (int j = 0; j <= extra; j++) {
+                          float phase = i * 1.7F + j * 2.3F;
+                          float angle = t * (0.35F + 0.1F * j) + phase;
+                          float radius = 1.1F + 0.7F * Mth.sin(t * 0.6F + phase);
+                          float y = 1.3F + 0.8F * Mth.sin(t * 0.8F + phase * 1.3F);
+                          float x = Mth.cos(angle) * radius;
+                          float z = Mth.sin(angle) * radius;
+                          pose.pushPose();
+                          pose.translate(x, y, z);
+                          pose.mulPose(mc.getEntityRenderDispatcher().cameraOrientation());
+                          float scale = 0.025F;
+                          pose.scale(-scale, -scale, scale);
+                          Component comp = Component.literal(text);
+                          int width = mc.font.width(comp);
+                          mc.font.draw(pose, comp, -width / 2.0F, 0.0F, 0xFFFFFFFF);
+                          pose.popPose();
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/resources/META-INF/neoforge.mods.toml << 'EOF'
+          modLoader="javafml"
+          loaderVersion="[4,)"
+          license="MIT"
+
+          [[mods]]
+          modId="cmdback"
+          version="1.0.0"
+          displayName="Command Back"
+          description='''三个命令方块跟在玩家身后。'''
+
+          [[dependencies.cmdback]]
+          modId="neoforge"
+          type="required"
+          versionRange="[21.1.0,)"
+          ordering="NONE"
+          side="BOTH"
+
+          [[dependencies.cmdback]]
+          modId="minecraft"
+          type="required"
+          versionRange="[1.21.1,1.22)"
+          ordering="NONE"
+          side="BOTH"
+          EOF
+
+          cat > src/main/resources/pack.mcmeta << 'EOF'
+          {
+            "pack": {
+              "description": "cmdback resources",
+              "pack_format": 34
+            }
+          }
+          EOF
+
+          cat > src/main/resources/assets/cmdback/lang/zh_cn.json << 'EOF'
+          {
+            "key.cmdback.wheel": "命令轮盘（按住）",
+            "key.cmdback.edit": "编辑命令绑定",
+            "key.cmdback.ultimate": "终结技（彩虹冲击波）",
+            "key.cmdback.loop": "切换循环触发",
+            "key.cmdback.awaken": "觉醒技（30秒飞行无敌）",
+            "key.categories.cmdback": "命令方块背包"
+          }
+          EOF
+
+          cat > src/main/resources/assets/cmdback/lang/en_us.json << 'EOF'
+          {
+            "key.cmdback.wheel": "Command Wheel (Hold)",
+            "key.cmdback.edit": "Edit Command Bindings",
+            "key.cmdback.ultimate": "Ultimate (Rainbow Wave)",
+            "key.cmdback.loop": "Toggle Loop Trigger",
+            "key.cmdback.awaken": "Awaken (30s Flight & Invincible)",
+            "key.categories.cmdback": "Command Block Back"
+          }
+          EOF
+
+          gradle build --no-daemon
 
       - name: Upload JAR
         uses: actions/upload-artifact@v4
