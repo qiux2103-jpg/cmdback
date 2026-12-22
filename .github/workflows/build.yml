@@ -783,7 +783,9 @@ jobs:
           import com.mojang.math.Axis;
           import net.minecraft.client.Camera;
           import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.Font;
           import net.minecraft.client.renderer.LightTexture;
+          import net.minecraft.client.renderer.MultiBufferSource;
           import net.minecraft.client.renderer.texture.OverlayTexture;
           import net.minecraft.network.chat.Component;
           import net.minecraft.server.level.ServerPlayer;
@@ -1050,7 +1052,7 @@ jobs:
 
                   pose.pushPose();
                   pose.mulPose(Axis.YP.rotationDegrees(-player.getYRot()));
-                  renderFloatingText(player, pose, now);
+                  renderFloatingText(player, pose, now, buffer);
                   pose.popPose();
 
                   pose.pushPose();
@@ -1163,7 +1165,7 @@ jobs:
                   pose.popPose();
               }
 
-              private static void renderFloatingText(Player player, PoseStack pose, long now) {
+              private static void renderFloatingText(Player player, PoseStack pose, long now, MultiBufferSource buffer) {
                   Minecraft mc = Minecraft.getInstance();
                   float t = (now % 100000L) / 1000.0F;
                   for (int i = 0; i < 3; i++) {
@@ -1183,7 +1185,7 @@ jobs:
                           float scale = 0.025F;
                           pose.scale(-scale, -scale, scale);
                           int width = mc.font.width(text);
-                          mc.font.draw(pose, text, -width / 2.0F, 0.0F, 0xFFFFFFFF);
+                          mc.font.drawInBatch(text, -width / 2.0F, 0.0F, 0xFFFFFFFF, false, pose.last().pose(), buffer, Font.DisplayMode.NORMAL, 0, 15728880);
                           pose.popPose();
                       }
                   }
