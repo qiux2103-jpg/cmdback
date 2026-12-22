@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="cmdback"
+version="1.0.0"
+displayName="Command Back"
+description='''三个命令方块跟在玩家身后。轮盘触发、终结技、觉醒技、循环触发。'''
+
+[[dependencies.cmdback]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.0,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.cmdback]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="BOTH"
